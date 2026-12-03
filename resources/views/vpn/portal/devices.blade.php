@@ -20,14 +20,31 @@
                 <li class="small">No devices yet.</li>
             @endforelse
         </ul>
-        @php($onMac = str_contains((string) request()->userAgent(), 'Macintosh'))
+        @php($ua = (string) request()->userAgent())
+        @php($os = str_contains($ua, 'Android') ? 'android' : (preg_match('/iPhone|iPad/', $ua) ? 'ios' : (str_contains($ua, 'Macintosh') ? 'mac' : 'windows')))
         <h2>Get the CFBTEL VPN app</h2>
-        <p class="small">Install the app, open it and click <strong>Sign in</strong>. It adds this computer by itself, no setup file needed.</p>
+        <p class="small">Install the app, open it and tap <strong>Sign in</strong>. It adds this device by itself, no setup file needed.</p>
         <p class="actions">
-            <a class="btn{{ $onMac ? ' secondary' : '' }}" href="{{ route('vpn.portal.download.windows') }}">Download for Windows</a>
-            <a class="btn{{ $onMac ? '' : ' secondary' }}" href="{{ route('vpn.portal.download.macos') }}">Download for Mac</a>
+            <a class="btn{{ $os === 'windows' ? '' : ' secondary' }}" href="{{ route('vpn.portal.download.windows') }}">Download for Windows</a>
+            <a class="btn{{ $os === 'mac' ? '' : ' secondary' }}" href="{{ route('vpn.portal.download.macos') }}">Download for Mac</a>
+            <a class="btn{{ $os === 'android' ? '' : ' secondary' }}" href="{{ route('vpn.portal.download.android') }}">Download for Android</a>
+            @if(isset($phoneApps['ios']))
+                <a class="btn{{ $os === 'ios' ? '' : ' secondary' }}" href="{{ route('vpn.portal.download.ios') }}">Get it for iPhone and iPad</a>
+            @endif
         </p>
-        <p class="small">Windows on ARM? <a href="{{ route('vpn.portal.download.windows', ['arch' => 'arm64']) }}">Get this one</a>. The Mac app works on Apple silicon and Intel Macs (macOS 11 or later). Phones and tablets: add a device below and use the WireGuard app.</p>
+        @if($os !== 'android' && $os !== 'ios')
+            <h3>On your phone</h3>
+            <p class="small">Point the phone's camera at the code, then tap the link it shows to download the app.</p>
+            <div class="phone-apps">
+                @foreach($phoneApps as $k => $a)
+                    <figure class="phone-app">
+                        <div class="qr" role="img" aria-label="QR code to download CFBTEL VPN for {{ $a['label'] }}">{!! $a['qr'] !!}</div>
+                        <figcaption><strong>CFBTEL VPN for {{ $a['label'] }}</strong><span class="small">{{ $a['note'] }}</span><a href="{{ $a['url'] }}">{{ $a['url'] }}</a></figcaption>
+                    </figure>
+                @endforeach
+            </div>
+        @endif
+        <p class="small">Windows on ARM? <a href="{{ route('vpn.portal.download.windows', ['arch' => 'arm64']) }}">Get this one</a>. The Mac app works on Apple silicon and Intel Macs (macOS 11 or later), the Android app on Android 8.0 or later.@if(!isset($phoneApps['ios'])) iPhone and iPad: add a device below and use the WireGuard app.@endif</p>
         <h2>Add a device</h2>
         @if($devices->count() >= $max)
             <p class="small">You have the maximum of {{ $max }} devices. Remove one first.</p>

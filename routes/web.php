@@ -954,6 +954,8 @@ Route::prefix('vpn')->name('vpn.portal.')->group(function () {
     Route::get('/help', [App\Http\Controllers\Vpn\PortalController::class, 'help'])->name('help');
     Route::get('/download/windows', [App\Http\Controllers\Vpn\WindowsAppController::class, 'download'])->middleware('throttle:vpn-portal')->name('download.windows');
     Route::get('/download/macos', [App\Http\Controllers\Vpn\MacAppController::class, 'download'])->middleware('throttle:vpn-portal')->name('download.macos');
+    Route::get('/download/android', [App\Http\Controllers\Vpn\AndroidAppController::class, 'download'])->middleware('throttle:vpn-portal')->name('download.android');
+    Route::get('/download/ios', [App\Http\Controllers\Vpn\IosAppController::class, 'download'])->middleware('throttle:vpn-portal')->name('download.ios');
     Route::match(['get', 'post'], '/login', [App\Http\Controllers\Vpn\PortalController::class, 'login'])->middleware('throttle:vpn-portal')->name('login');
     Route::post('/login/password', [App\Http\Controllers\Vpn\PortalController::class, 'passwordLogin'])->middleware('throttle:vpn-portal')->name('login.password');
     Route::get('/mfa', [App\Http\Controllers\Vpn\PortalController::class, 'mfaForm'])->middleware('throttle:vpn-portal')->name('mfa');
@@ -997,6 +999,14 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/vpn-admin/settings/email/test', [App\Http\Controllers\Vpn\VpnSettingsController::class, 'testEmail'])->middleware('throttle:5,1')->name('vpn.settings.email.test');
     });
 
+    // High availability pairs (pfSense CARP): used by the VPN to keep WireGuard identical on every node.
+    Route::prefix('companies/{company}/ha')->middleware(App\Http\Middleware\EnsureTenantScope::class)->group(function () {
+        Route::get('/', [App\Http\Controllers\HaClusterController::class, 'index'])->name('ha.index');
+        Route::post('/', [App\Http\Controllers\HaClusterController::class, 'store'])->middleware('deny.readonly')->name('ha.store');
+        Route::post('/{cluster}', [App\Http\Controllers\HaClusterController::class, 'update'])->whereNumber('cluster')->middleware('deny.readonly')->name('ha.update');
+        Route::post('/{cluster}/delete', [App\Http\Controllers\HaClusterController::class, 'destroy'])->whereNumber('cluster')->middleware('deny.readonly')->name('ha.delete');
+    });
+
     Route::prefix('companies/{company}/vpn')->middleware(App\Http\Middleware\EnsureTenantScope::class)->group(function () {
         Route::get('/', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'show'])->name('vpn.company');
         Route::post('/microsoft', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'saveMicrosoft'])->middleware('deny.readonly')->name('vpn.microsoft.save');
@@ -1019,6 +1029,9 @@ Route::middleware(['auth', 'verified'])->group(function () {
         Route::post('/users/{vpnUser}/remove', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'removeUser'])->middleware('deny.readonly')->name('vpn.users.remove');
         Route::post('/devices/{device}/remove', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'removeDevice'])->middleware('deny.readonly')->name('vpn.devices.remove');
         Route::post('/firewalls/{firewall}/enable', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'enableFirewall'])->middleware('deny.readonly')->name('vpn.firewall.enable');
+        Route::post('/ha/{cluster}/enable', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'enableCluster'])->whereNumber('cluster')->middleware('deny.readonly')->name('vpn.cluster.enable');
+        Route::post('/sites/{site}/make-ha', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'makeHa'])->middleware('deny.readonly')->name('vpn.site.make-ha');
+        Route::post('/sites/{site}/ha-sync', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'haSync'])->middleware(['deny.readonly', 'throttle:10,1'])->name('vpn.site.ha-sync');
         Route::get('/sites/{site}', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'site'])->name('vpn.site');
         Route::post('/sites/{site}/setup', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'setup'])->middleware('deny.readonly')->name('vpn.site.setup');
         Route::post('/sites/{site}/adopt', [App\Http\Controllers\Vpn\CompanyVpnController::class, 'adopt'])->middleware('deny.readonly')->name('vpn.site.adopt');

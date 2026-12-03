@@ -58,9 +58,55 @@ class FakeWireGuard implements WireGuardDriver
     {
         $this->up();
         $this->setups[] = $input;
-        $t = ['ref' => 'tun_wg' . count($this->tunnels), 'name' => 'CFBTEL VPN', 'listen_port' => $input['listen_port'], 'public_key' => WireGuard::keyPair()['public']];
-        $this->tunnels[] = $t;
+        $keys = !empty($input['private_key']) ? ['private' => $input['private_key'], 'public' => WireGuard::publicKey($input['private_key'])] : WireGuard::keyPair();
+        $existing = collect($this->tunnels)->search(fn ($t) => $t['name'] === 'CFBTEL VPN' && (int) $t['listen_port'] === (int) $input['listen_port']);
+        if ($existing !== false && !$this->peers($this->tunnels[$existing]['ref'])) {
+            // like pfSense: an empty CFBTEL VPN tunnel on the same port is reused (and given the key)
+            $this->tunnels[$existing]['private_key'] = $keys['private'];
+            $this->tunnels[$existing]['public_key'] = $keys['public'];
+            $t = $this->tunnels[$existing];
+        } else {
+            $t = ['ref' => 'tun_wg' . count($this->tunnels), 'name' => 'CFBTEL VPN', 'listen_port' => $input['listen_port'], 'public_key' => $keys['public'], 'private_key' => $keys['private']];
+            $this->tunnels[] = $t;
+        }
+        if (!empty($input['vip'])) {
+            $this->haRules[] = $input['vip'];
+        }
         return ['ref' => $t['ref'], 'name' => $t['name'], 'public_key' => $t['public_key'], 'gateway' => WireGuard::firstHost($input['subnet']), 'log' => ['done']];
+    }
+
+    /** CARP VIPs the WAN rule / NAT were pointed at. */
+    public array $haRules = [];
+
+    public function tunnelSecrets(string $tunnelRef): array
+    {
+        $this->up();
+        $t = collect($this->tunnels)->firstWhere('ref', $tunnelRef);
+        $psk = [];
+        foreach ($this->peers as $p) {
+            if ($p['tunnel'] === $tunnelRef && !empty($p['preshared_key'])) {
+                $psk[$p['public_key']] = $p['preshared_key'];
+            }
+        }
+        return ['private_key' => $t['private_key'], 'preshared' => $psk];
+    }
+
+    public function setTunnelKey(string $tunnelRef, string $privateKey): void
+    {
+        $this->up();
+        foreach ($this->tunnels as &$t) {
+            if ($t['ref'] === $tunnelRef) {
+                $t['private_key'] = $privateKey;
+                $t['public_key'] = WireGuard::publicKey($privateKey);
+            }
+        }
+    }
+
+    public function haRules(array $input): array
+    {
+        $this->up();
+        $this->haRules[] = $input['vip'];
+        return ['WAN rule and NAT on ' . $input['vip']];
     }
 
     public function peers(string $tunnelRef): array
@@ -1464,6 +1510,86 @@ class VpnModuleTest extends TestCase
 
         // The same public key can't be used twice.
         $this->post(self::PORTAL . '/vpn/app', ['pub' => $keys2['public']] + $q + ['site' => $site->id, 'device_name' => 'Again'])->assertStatus(422);
+    }
+
+    public function test_the_android_app_signs_in_and_comes_back_through_its_own_link(): void
+    {
+        $w = $this->world();
+        $site = $this->onboard($w);
+        $this->grant($w['global'], $w['acme'], 'ann');
+        $keys = WireGuard::keyPair();
+        $q = ['state' => 'andr0id-abcdefghijklmnop', 'cb' => 'android', 'pub' => $keys['public'], 'name' => 'Pixel 9'];
+        auth()->logout();
+
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query($q))->assertRedirect('/vpn');
+        $this->staffSignIn('ann');
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query($q))->assertOk()->assertSee('Connect this phone')->assertSee('Pixel 9');
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query(['cb' => 'web'] + $q))->assertStatus(400); // no port, unknown callback
+        $this->get(self::PORTAL . '/vpn/app?' . http_build_query(['cb' => 'ios', 'name' => 'Ann iPhone'] + $q))->assertOk()->assertSee('Connect this phone')->assertSee('Ann iPhone');
+
+        $r = $this->post(self::PORTAL . '/vpn/app', $q + ['port' => 0, 'site' => $site->id, 'device_name' => 'Ann phone']);
+        $to = $r->headers->get('Location');
+        $this->assertStringStartsWith('cfbtelvpn://signin?', $to);
+        parse_str(parse_url($to, PHP_URL_QUERY), $cb);
+        $this->assertSame($q['state'], $cb['state']);
+        $this->assertSame($keys['public'], VpnDevice::where('name', 'Ann phone')->firstOrFail()->public_key);
+
+        auth()->logout();
+        $this->flushSession();
+        $t = $this->post(self::PORTAL . '/vpn/app/token', ['code' => $cb['code'], 'state' => $q['state']])->assertOk()->json();
+        $this->assertSame('Acme HQ', $t['office']);
+        $this->assertSame($site->server_public_key, $t['peer_public_key']);
+        $this->assertArrayNotHasKey('private_key', $t);
+    }
+
+    public function test_android_download_goes_to_the_newest_apk(): void
+    {
+        Http::fake(['api.github.com/repos/cfbtel/cfbtel-vpn-android/releases*' => Http::response([
+            ['tag_name' => 'v1.0.1', 'draft' => true, 'assets' => [['name' => 'CFBTEL-VPN-1.0.1.apk', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.1/CFBTEL-VPN-1.0.1.apk']]],
+            ['tag_name' => 'v1.0.0', 'draft' => false, 'assets' => [
+                ['name' => 'CFBTEL-VPN-1.0.0.apk.sha256', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk.sha256'],
+                ['name' => 'CFBTEL-VPN-1.0.0.apk', 'browser_download_url' => 'https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk'],
+            ]],
+        ])]);
+
+        \App\Models\User::factory()->create(); // past first-run setup
+        $this->get('/vpn/download/android')->assertRedirect('https://github.com/cfbtel/cfbtel-vpn-android/releases/download/v1.0.0/CFBTEL-VPN-1.0.0.apk');
+        $this->get('/vpn/help')->assertSee('CFBTEL VPN for Android')->assertSee('Sign in to CFBTEL')->assertDontSee('Open Anyway');
+    }
+
+    public function test_android_download_falls_back_to_the_releases_page(): void
+    {
+        Http::fake(['api.github.com/*' => Http::response([], 500)]);
+        \App\Models\User::factory()->create();
+        $this->get('/vpn/download/android')->assertRedirect('https://github.com/cfbtel/cfbtel-vpn-android/releases');
+    }
+
+    public function test_staff_page_offers_the_app_for_the_visitors_system(): void
+    {
+        $w = $this->world();
+        $this->onboard($w);
+        $this->grant($w['global'], $w['acme'], 'ann');
+        $this->staffSignIn('ann');
+        $android = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131 Mobile Safari/537.36'])->get(self::PORTAL . '/vpn')->assertOk();
+        $android->assertSee('Download for Android')->assertSee('Download for Mac')->assertSee('Download for Windows');
+        $this->assertMatchesRegularExpression('#class="btn" href="[^"]*/download/android"#', $android->getContent());
+        $mac = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Macintosh; Intel Mac OS X 14_5) AppleWebKit/605.1.15 Safari/605.1.15'])->get(self::PORTAL . '/vpn')->assertOk();
+        $this->assertMatchesRegularExpression('#class="btn" href="[^"]*/download/macos"#', $mac->getContent());
+        $this->assertMatchesRegularExpression('#class="btn secondary" href="[^"]*/download/android"#', $mac->getContent());
+
+        // On a computer: a QR code for the Android app (its link is on the staff page's own address).
+        $link = VpnSettings::portalUrl('/vpn/download/android');
+        $mac->assertSee('On your phone')->assertSee('QR code to download CFBTEL VPN for Android')->assertSee($link);
+        $this->assertStringContainsString('<svg', $mac->getContent());
+        $android->assertDontSee('On your phone'); // already on the phone: the button is enough
+        $mac->assertDontSee('Get it for iPhone and iPad'); // not on the App Store yet
+        $this->get('/vpn/download/ios')->assertRedirect('/vpn/help');
+
+        // Once the App Store link is set, iPhone and iPad get a button and a QR code too.
+        config(['services.vpn_ios.app_store_url' => 'https://apps.apple.com/app/cfbtel-vpn/id1234567890']);
+        $pc = $this->withHeaders(['User-Agent' => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131 Safari/537.36'])->get(self::PORTAL . '/vpn')->assertOk();
+        $pc->assertSee('Get it for iPhone and iPad')->assertSee('QR code to download CFBTEL VPN for iPhone and iPad')->assertSee(VpnSettings::portalUrl('/vpn/download/ios'));
+        $this->get('/vpn/download/ios')->assertRedirect('https://apps.apple.com/app/cfbtel-vpn/id1234567890');
     }
 
     public function test_wireguard_helpers(): void

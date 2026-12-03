@@ -63,5 +63,13 @@ return [
     'vpn_macos' => [
         'repo' => env('VPN_MACOS_REPO', 'cfbtel/cfbtel-vpn-macos'),
     ],
+    'vpn_android' => [
+        'repo' => env('VPN_ANDROID_REPO', 'cfbtel/cfbtel-vpn-android'),
+    ],
+
+    'vpn_ios' => [
+        // The App Store page of CFBTEL VPN for iPhone and iPad (https://apps.apple.com/…), once Apple approves it.
+        'app_store_url' => env('VPN_IOS_APP_URL', ''),
+    ],
 
 ];
